@@ -1,0 +1,70 @@
+name: Mi Agenda Digital - Windows
+
+'on':
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'Windows/**'
+      - '.github/workflows/windows.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: miagenda-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compilar paquete Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Qt 6.8.3 para MSVC 2022 x64
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+
+      - name: Verificar fuente Windows
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'Windows/CMakeLists.txt')) { throw 'Falta Windows/CMakeLists.txt.' }
+          if (!(Test-Path 'Windows/main.cpp')) { throw 'Falta Windows/main.cpp.' }
+
+      - name: Configurar y compilar aplicación
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S Windows -B build-windows -G 'Visual Studio 17 2022' -A x64 -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { throw 'Falló la configuración de CMake.' }
+          cmake --build build-windows --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Falló la compilación Windows.' }
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'build-windows/Release/appMiAgendaDigital.exe'
+          if (!(Test-Path $exe)) { throw "No se generó el ejecutable esperado: $exe" }
+          $deploy = (Get-Command windeployqt.exe -ErrorAction Stop).Source
+          & $deploy --release --no-translations --compiler-runtime --qmldir (Join-Path $env:GITHUB_WORKSPACE 'Windows') $exe
+          if ($LASTEXITCODE -ne 0) { throw 'windeployqt falló.' }
+          Copy-Item Windows/alerta.wav (Split-Path $exe)
+          Copy-Item Windows/icono.png (Split-Path $exe)
+
+      - name: Empaquetar aplicación distribuible
+        shell: pwsh
+        run: |
+          Compress-Archive -Path 'build-windows/Release/*' -DestinationPath 'MiAgendaDigital-Windows-CORREGIDO.zip' -CompressionLevel Optimal
+
+      - name: Publicar ejecutable distribuible
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiAgendaDigital-Windows-CORREGIDO
+          path: MiAgendaDigital-Windows-CORREGIDO.zip
+          if-no-files-found: error
+          retention-days: 30
