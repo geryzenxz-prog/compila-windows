@@ -18,6 +18,10 @@
 #include <QCryptographicHash>
 #include <QInputDialog>
 #include <QLineEdit>
+#include <QDialog>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QLabel>
 #include <QMessageBox>
 #include <QRandomGenerator>
 #include <QPushButton>
@@ -76,8 +80,7 @@ public:
         if (!loginEnabled()) return true;
         for (int intento = 0; intento < 3; ++intento) {
             bool ok = false;
-            const QString ingreso = QInputDialog::getText(nullptr, QStringLiteral("Mi Agenda Digital"),
-                QStringLiteral("Introduce tu contraseña:"), QLineEdit::Password, QString(), &ok);
+            const QString ingreso = solicitarContrasena(QStringLiteral("Introduce tu contraseña:"), &ok);
             if (!ok) return false;
             if (verificar(ingreso)) return true;
             QMessageBox::warning(nullptr, QStringLiteral("Contraseña incorrecta"), QStringLiteral("La contraseña no es correcta."));
@@ -115,6 +118,65 @@ signals:
 
 private:
     static QSettings settings() { return QSettings(); }
+
+    static QString solicitarContrasena(const QString &mensaje, bool *ok)
+    {
+        QDialog dialog;
+        dialog.setWindowTitle(QStringLiteral("Mi Agenda Digital"));
+        dialog.setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+        dialog.setModal(true);
+        dialog.setFixedWidth(400);
+        dialog.setStyleSheet(QStringLiteral(
+            "QDialog { background: #111827; color: #f3f4f6; }"
+            "QLabel { color: #e5e7eb; }"
+            "QLineEdit { background: #1f2937; color: #f9fafb; border: 1px solid #4b5563;"
+            " border-radius: 6px; padding: 10px; selection-background-color: #2563eb; }"
+            "QPushButton { background: #374151; color: #f9fafb; border: 0; border-radius: 6px;"
+            " padding: 8px 18px; }"
+            "QPushButton:hover { background: #4b5563; }"
+            "QPushButton#acceptButton { background: #2563eb; }"
+            "QPushButton#acceptButton:hover { background: #1d4ed8; }"));
+
+        auto *layout = new QVBoxLayout(&dialog);
+        layout->setContentsMargins(24, 22, 24, 18);
+        layout->setSpacing(14);
+
+        auto *prompt = new QLabel(mensaje, &dialog);
+        prompt->setWordWrap(true);
+        layout->addWidget(prompt);
+
+        auto *password = new QLineEdit(&dialog);
+        password->setEchoMode(QLineEdit::Password);
+        password->setPlaceholderText(QStringLiteral("Contraseña"));
+        layout->addWidget(password);
+
+        auto *buttons = new QHBoxLayout();
+        buttons->addStretch();
+        auto *cancelButton = new QPushButton(QStringLiteral("Cancelar"), &dialog);
+        auto *acceptButton = new QPushButton(QStringLiteral("Aceptar"), &dialog);
+        acceptButton->setObjectName(QStringLiteral("acceptButton"));
+        acceptButton->setDefault(true);
+        buttons->addWidget(cancelButton);
+        buttons->addWidget(acceptButton);
+        layout->addLayout(buttons);
+
+        auto *brand = new QLabel(QStringLiteral("Mi Agenda Digital"), &dialog);
+        brand->setAlignment(Qt::AlignHCenter);
+        brand->setStyleSheet(QStringLiteral("color: #9ca3af; font-size: 13px;"));
+        layout->addWidget(brand);
+
+        auto *signature = new QLabel(QStringLiteral("by GerDark"), &dialog);
+        signature->setAlignment(Qt::AlignRight);
+        signature->setStyleSheet(QStringLiteral("color: #6b7280; font-size: 11px;"));
+        layout->addWidget(signature);
+
+        QObject::connect(cancelButton, &QPushButton::clicked, &dialog, &QDialog::reject);
+        QObject::connect(acceptButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+        QObject::connect(password, &QLineEdit::returnPressed, acceptButton, &QPushButton::click);
+
+        *ok = dialog.exec() == QDialog::Accepted;
+        return *ok ? password->text() : QString();
+    }
 
     static QByteArray hmacSha256(const QByteArray &key, const QByteArray &message)
     {
