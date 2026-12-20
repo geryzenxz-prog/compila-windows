@@ -6,7 +6,7 @@ name: Mi Agenda Digital - Windows
     branches: [main, master]
     paths:
       - 'Windows/**'
-      - '.github/workflows/windows.yml'
+      - '.github/workflows/main.yml'
 
 permissions:
   contents: read

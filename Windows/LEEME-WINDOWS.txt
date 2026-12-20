@@ -1,0 +1,25 @@
+Mi Agenda Digital para Windows
+==============================
+
+Compilación
+-----------
+El workflow Windows de GitHub Actions compila una única aplicación portable para Windows x64 y publica un ZIP descargable. La decisión de usar inicio de sesión se realiza la primera vez que se abre la aplicación:
+
+- «Usar sin inicio de sesión» abre la agenda directamente y conserva esa elección.
+- «Proteger con contraseña» solicita crear y confirmar una clave. La clave se verifica mediante PBKDF2-HMAC-SHA-256 con sal aleatoria; no se guarda en texto plano.
+- En el menú Sistema se puede activar o desactivar el inicio de sesión. Para desactivarlo se pide la contraseña actual; para reactivarlo se define una contraseña nueva.
+
+La configuración de seguridad de Windows se guarda en los ajustes de usuario de la aplicación. La base de datos, imágenes, temas y demás datos siguen usando la ubicación de datos definida por la versión Windows.
+
+Interfaz y datos
+----------------
+- El modo normal presenta dos columnas; las notas de fechas distintas pueden compartir fila. El separador muestra una fecha para notas del mismo día o una fecha encima de cada columna si difieren.
+- Cada tarjeta muestra al pie, a la izquierda, su fecha `Lun-16-May-26`, sin hora ni negrita; el contador muestra solo la cantidad.
+- En una instalación nueva solo se crean los filtros «Todas» y «Fijas». Las categorías personales se guardan en SQLite.
+- El modo compacto conserva una columna de notas y reserva espacio para los controles inferiores.
+
+Sincronización
+--------------
+La conexión LAN solicita la IP que muestra el escritorio y no usa PIN. El servidor temporal escucha en TCP/43821 mientras el usuario mantiene abierta la sincronización. La implementación de datos de este proyecto continúa siendo aditiva para notas nuevas; todavía no sincroniza todas las modificaciones, recordatorios, archivos y stickers entre plataformas.
+
+La construcción de Windows debe ejecutarse en GitHub Actions sobre Windows/MSVC. Este entorno Linux no puede producir ni ejecutar el instalador Windows.

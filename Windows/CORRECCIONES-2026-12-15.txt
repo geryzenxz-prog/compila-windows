@@ -1,0 +1,21 @@
+CORRECCIONES APLICADAS (15-12-2026)
+
+- Paginación de notas: se usa desplazamiento SQL (OFFSET) para continuar después de las notas ya cargadas, evitando saltos/repeticiones en el límite de páginas.
+- Fecha de cabecera: abreviatura de día (p. ej. "Sab 20 mayo 26") y fecha de la nota expandida; si no hay nota activa, muestra la fecha actual.
+- Protección de paginación para no lanzar peticiones duplicadas al alcanzar el final.
+
+NOTA IMPORTANTE SOBRE SINCRONIZACIÓN:
+El código fuente de Windows y Linux entregado no contiene servidor HTTP, rutas /api/pair o /api/sync ni mecanismo de emparejamiento. Por eso no es posible habilitar una sincronización real de red entre escritorio y web solo cambiando el HTML. La web se ha ajustado para que, cuando exista un servidor compatible, importe únicamente UID que aún no existen y envíe solo notas locales pendientes; no sobrescribe notas existentes. Hace falta implementar y probar el servidor de escritorio en C++/Qt Network para completar el flujo bidireccional de solo-adición.
+
+La sincronización entre web y escritorio no debe considerarse operativa todavía.
+
+SINCRONIZACIÓN LAN (integración nueva)
+- El menú principal incorpora «Sincronización web».
+- El servidor HTTP local permanece activo sin límite mientras la ventana de sincronización está abierta y se detiene al cerrarla.
+- La ventana muestra la dirección LAN y el escritorio pide permiso antes de emparejar el navegador.
+- Puerto TCP 43821. Si el firewall del sistema lo pregunta, permitir conexiones privadas durante la sincronización.
+- En la web, abrir Sincronizar, introducir la dirección mostrada por el escritorio y pulsar Sincronizar. Aceptar el emparejamiento en el escritorio.
+- Intercambio aditivo: se importan solo UID nuevos; las notas existentes no se editan ni eliminan. Las categorías se agregan sin borrar las existentes. Las imágenes adjuntas se transfieren como datos de imagen.
+- El navegador no puede explorar automáticamente toda la red local por las restricciones de seguridad de los navegadores; por eso se copia la dirección que muestra el escritorio. Para evitar bloqueo de contenido mixto, abrir la web como archivo local o desde HTTP en la misma red; una página HTTPS puede bloquear la conexión HTTP local.
+- Rendimiento: SQLite WAL, caché moderada e índices para fecha/categoría; la agenda conserva su paginación por demanda. La ventana se muestra tras preparar la primera página para evitar el flash inicial.
+- Validación: JavaScript de la web pasa `node --check`. La compilación Qt no se pudo ejecutar en este entorno porque no hay Qt6 instalado; compilar en los workflows de Windows/Linux antes de publicar.

@@ -1,0 +1,301 @@
+#include <QApplication>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QSystemTrayIcon>
+#include <QMenu>
+#include <QAction>
+#include <QIcon>
+#include <QWindow>
+#include <QDebug>
+#include <QDir>
+#include <QColor>
+#include <QPixmap>
+#include <QSettings>
+#include <QSysInfo>
+#include <QFile>
+#include <QTextStream>
+#include <QDateTime>
+#include <QCryptographicHash>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QRandomGenerator>
+#include <QPushButton>
+#include "database.h"
+#include "win.h"
+#ifndef Q_OS_WIN
+#include "skiptaskbar.h"
+#endif
+
+#ifdef Q_OS_WIN
+// Como el .exe no tiene consola, los errores se guardan en data/log/arranque.log
+// (junto al ejecutable) para saber por qué se cerró la app si vuelve a pasar.
+static void escribirLog(QtMsgType, const QMessageLogContext &, const QString &msg)
+{
+    QFile f(winData("log") + "/arranque.log");
+    if (f.open(QIODevice::Append | QIODevice::Text))
+        QTextStream(&f) << QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss ") << msg << "\n";
+}
+#endif
+
+#ifdef Q_OS_WIN
+class WindowsSecurityController final : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool loginEnabled READ loginEnabled NOTIFY loginEnabledChanged)
+public:
+    explicit WindowsSecurityController(QObject *parent = nullptr) : QObject(parent) {}
+
+    bool loginEnabled() const { return settings().value(QStringLiteral("Seguridad/loginEnabled"), false).toBool(); }
+
+    bool prepararInicio()
+    {
+        QSettings cfg = settings();
+        if (!cfg.value(QStringLiteral("Seguridad/decisionTomada"), false).toBool()) {
+            QMessageBox choice;
+            choice.setWindowTitle(QStringLiteral("Mi Agenda Digital"));
+            choice.setText(QStringLiteral("¿Cómo quieres abrir tu agenda?"));
+            choice.setInformativeText(QStringLiteral("Puedes usarla sin contraseña o protegerla con una contraseña."));
+            QPushButton *sinLogin = choice.addButton(QStringLiteral("Usar sin inicio de sesión"), QMessageBox::RejectRole);
+            QPushButton *conLogin = choice.addButton(QStringLiteral("Proteger con contraseña"), QMessageBox::AcceptRole);
+            choice.setDefaultButton(conLogin);
+            choice.exec();
+            if (choice.clickedButton() == sinLogin) {
+                cfg.setValue(QStringLiteral("Seguridad/decisionTomada"), true);
+                cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), false);
+                cfg.sync();
+            } else if (choice.clickedButton() == conLogin) {
+                if (!crearNuevaClave()) return false;
+                cfg.setValue(QStringLiteral("Seguridad/decisionTomada"), true);
+                cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), true);
+                cfg.sync();
+            } else {
+                return false;
+            }
+        }
+        if (!loginEnabled()) return true;
+        for (int intento = 0; intento < 3; ++intento) {
+            bool ok = false;
+            const QString ingreso = QInputDialog::getText(nullptr, QStringLiteral("Mi Agenda Digital"),
+                QStringLiteral("Introduce tu contraseña:"), QLineEdit::Password, QString(), &ok);
+            if (!ok) return false;
+            if (verificar(ingreso)) return true;
+            QMessageBox::warning(nullptr, QStringLiteral("Contraseña incorrecta"), QStringLiteral("La contraseña no es correcta."));
+        }
+        return false;
+    }
+
+    Q_INVOKABLE void configurarLogin()
+    {
+        if (loginEnabled()) {
+            bool ok = false;
+            const QString actual = QInputDialog::getText(nullptr, QStringLiteral("Desactivar inicio de sesión"),
+                QStringLiteral("Introduce la contraseña actual:"), QLineEdit::Password, QString(), &ok);
+            if (!ok || !verificar(actual)) {
+                if (ok) QMessageBox::warning(nullptr, QStringLiteral("Contraseña incorrecta"), QStringLiteral("No se modificó la configuración."));
+                return;
+            }
+            QSettings cfg = settings();
+            cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), false);
+            cfg.remove(QStringLiteral("Seguridad/salt"));
+            cfg.remove(QStringLiteral("Seguridad/passwordHash"));
+            cfg.sync();
+        } else {
+            if (!crearNuevaClave()) return;
+            QSettings cfg = settings();
+            cfg.setValue(QStringLiteral("Seguridad/decisionTomada"), true);
+            cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), true);
+            cfg.sync();
+        }
+        emit loginEnabledChanged();
+    }
+
+signals:
+    void loginEnabledChanged();
+
+private:
+    static QSettings settings() { return QSettings(); }
+
+    static QByteArray hmacSha256(const QByteArray &key, const QByteArray &message)
+    {
+        QByteArray k = key;
+        if (k.size() > 64) k = QCryptographicHash::hash(k, QCryptographicHash::Sha256);
+        k = k.leftJustified(64, char(0), true);
+        QByteArray inner(64, char(0x36)), outer(64, char(0x5c));
+        for (qsizetype i = 0; i < 64; ++i) {
+            inner[i] = char(quint8(inner[i]) ^ quint8(k[i]));
+            outer[i] = char(quint8(outer[i]) ^ quint8(k[i]));
+        }
+        return QCryptographicHash::hash(outer + QCryptographicHash::hash(inner + message, QCryptographicHash::Sha256), QCryptographicHash::Sha256);
+    }
+
+    static QByteArray derivar(const QString &password, const QByteArray &salt)
+    {
+        constexpr int rounds = 120000;
+        const QByteArray pass = password.toUtf8();
+        QByteArray u = hmacSha256(pass, salt + QByteArray::fromHex("00000001"));
+        QByteArray t = u;
+        for (int round = 1; round < rounds; ++round) {
+            u = hmacSha256(pass, u);
+            for (qsizetype i = 0; i < t.size(); ++i) t[i] = char(quint8(t[i]) ^ quint8(u[i]));
+        }
+        return t;
+    }
+
+    bool crearNuevaClave()
+    {
+        bool ok = false;
+        const QString nueva = QInputDialog::getText(nullptr, QStringLiteral("Crear contraseña"),
+            QStringLiteral("Crea una contraseña nueva (mínimo 8 caracteres):"), QLineEdit::Password, QString(), &ok);
+        if (!ok) return false;
+        if (nueva.size() < 8) {
+            QMessageBox::warning(nullptr, QStringLiteral("Contraseña demasiado corta"), QStringLiteral("Usa al menos 8 caracteres."));
+            return false;
+        }
+        const QString confirmar = QInputDialog::getText(nullptr, QStringLiteral("Confirmar contraseña"),
+            QStringLiteral("Vuelve a escribir la contraseña:"), QLineEdit::Password, QString(), &ok);
+        if (!ok || nueva != confirmar) {
+            QMessageBox::warning(nullptr, QStringLiteral("Contraseña no válida"), QStringLiteral("Las contraseñas no coinciden."));
+            return false;
+        }
+        QByteArray salt;
+        for (int i = 0; i < 4; ++i) {
+            const quint32 r = QRandomGenerator::system()->generate();
+            salt.append(reinterpret_cast<const char *>(&r), sizeof(r));
+        }
+        QSettings cfg = settings();
+        cfg.setValue(QStringLiteral("Seguridad/salt"), QString::fromLatin1(salt.toBase64()));
+        cfg.setValue(QStringLiteral("Seguridad/passwordHash"), QString::fromLatin1(derivar(nueva, salt).toBase64()));
+        cfg.sync();
+        return cfg.status() == QSettings::NoError;
+    }
+
+    bool verificar(const QString &password) const
+    {
+        const QSettings cfg = settings();
+        const QByteArray salt = QByteArray::fromBase64(cfg.value(QStringLiteral("Seguridad/salt")).toString().toLatin1());
+        const QByteArray esperado = QByteArray::fromBase64(cfg.value(QStringLiteral("Seguridad/passwordHash")).toString().toLatin1());
+        if (salt.size() != 16 || esperado.size() != 32) return false;
+        const QByteArray actual = derivar(password, salt);
+        quint8 diferencia = 0;
+        for (qsizetype i = 0; i < esperado.size(); ++i) diferencia |= quint8(actual[i]) ^ quint8(esperado[i]);
+        return diferencia == 0;
+    }
+};
+#endif
+
+int main(int argc, char *argv[])
+{
+    // Estilo "Basic": respeta por completo la paleta del tema (botones, textos, menús, diálogos)
+    // y no usa el estilo del escritorio (KDE/Windows), que ignoraba los colores del tema.
+    if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE"))
+        qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
+
+    // KDE/Wayland no permite «siempre encima» ni fijar la posición:
+    // se usa XWayland (xcb) salvo que el usuario elija otra plataforma.
+    if (!QSysInfo::productType().startsWith("windows") && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+        qputenv("QT_QPA_PLATFORM", "xcb;wayland");
+
+    QApplication app(argc, argv);
+#ifndef Q_OS_WIN
+    SkipTaskbar::install(&app);
+#endif   // sin icono en la barra de tareas
+    QApplication::setOrganizationName("MiAgendaDigital");
+    QApplication::setApplicationName("MiAgendaDigital");
+    QApplication::setQuitOnLastWindowClosed(false);
+
+#ifdef Q_OS_WIN
+    qInstallMessageHandler(escribirLog);
+    qInfo() << "Inicio de sesión opcional de Windows inicializado.";
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, winData("config"));
+    WindowsSecurityController securityController;
+    if (!securityController.prepararInicio()) return 1;
+    // La caché de QML se guarda junto al .exe (nada en AppData).
+    if (qEnvironmentVariableIsEmpty("QML_DISK_CACHE_PATH"))
+        qputenv("QML_DISK_CACHE_PATH", winData("cache").toLocal8Bit());
+#endif
+    Database database;
+    if (!database.abrir()) {
+        qCritical() << "No se pudo iniciar la base de datos:" << database.ultimoError();
+        return -1;
+    }
+
+    QIcon appIcon(database.rutaIconoApp());
+    app.setWindowIcon(appIcon);
+
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("database", &database);
+#ifdef Q_OS_WIN
+    engine.rootContext()->setContextProperty("securityController", &securityController);
+#endif
+
+    bool startMinimized = false;
+    for (int i = 1; i < argc; ++i) {
+        if (QString::fromLocal8Bit(argv[i]) == QStringLiteral("--minimized")) {
+            startMinimized = true;
+        }
+    }
+    engine.rootContext()->setContextProperty("iniciarMinimizado", startMinimized);
+
+    QObject::connect(
+        &engine,
+        &QQmlApplicationEngine::objectCreationFailed,
+        &app,
+        []() { QCoreApplication::exit(-1); },
+        Qt::QueuedConnection
+    );
+
+    engine.loadFromModule("MiAgendaDigital", "Main");
+#ifdef Q_OS_WIN
+    qInfo() << "Agenda cargada. Ventanas:" << engine.rootObjects().size();
+    // Recién ahora (la agenda ya existe) se activa el cierre al cerrar la última ventana.
+    QApplication::setQuitOnLastWindowClosed(true);
+    if (startMinimized && !engine.rootObjects().isEmpty())
+        if (auto *w = qobject_cast<QWindow *>(engine.rootObjects().first())) w->showMinimized();
+#endif
+
+    QSystemTrayIcon *trayIcon = nullptr;
+    if (!QSysInfo::productType().startsWith("windows") && QSystemTrayIcon::isSystemTrayAvailable()) {
+        if (appIcon.isNull()) { appIcon = QIcon::fromTheme(QStringLiteral("office-calendar"), QIcon(QStringLiteral(":/qt/qml/MiAgendaDigital/icon.png"))); }
+        if (appIcon.isNull()) { QPixmap pm(32, 32); pm.fill(QColor("#3b82f6")); appIcon = QIcon(pm); }
+        trayIcon = new QSystemTrayIcon(appIcon, &app);
+        trayIcon->setToolTip(QStringLiteral("Mi Agenda Digital"));
+
+        QMenu *trayMenu = new QMenu();
+        QAction *abrirAction = trayMenu->addAction(QStringLiteral("Abrir Agenda"));
+        trayMenu->addSeparator();
+        QAction *salirAction = trayMenu->addAction(QStringLiteral("Salir"));
+
+        auto mostrarVentana = [&engine]() {
+            if (engine.rootObjects().isEmpty()) return;
+            QWindow *win = qobject_cast<QWindow *>(engine.rootObjects().first());
+            if (win) {
+                win->show();
+                win->raise();
+                win->requestActivate();
+            }
+        };
+
+        QObject::connect(abrirAction, &QAction::triggered, &app, mostrarVentana);
+        QObject::connect(salirAction, &QAction::triggered, &app, &QCoreApplication::quit);
+        QObject::connect(trayIcon, &QSystemTrayIcon::activated, &app, [mostrarVentana](QSystemTrayIcon::ActivationReason reason) {
+            if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+                mostrarVentana();
+            }
+        });
+
+        trayIcon->setContextMenu(trayMenu);
+        trayIcon->show();
+    }
+
+    const int rc = app.exec();
+#ifdef Q_OS_WIN
+    qInfo() << "Fin. Codigo de salida:" << rc;
+#endif
+    return rc;
+}
+
+#ifdef Q_OS_WIN
+#include "main.moc"
+#endif
