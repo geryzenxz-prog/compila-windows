@@ -209,6 +209,163 @@ ApplicationWindow {
         link: root.tema.acento
     }
 
+    property bool accesoPendiente: typeof securityController !== "undefined"
+        && securityController.securityMode !== "none"
+    property string errorAcceso: ""
+    property string claveNueva: ""
+    property string claveConfirmar: ""
+    property string claveInicio: ""
+
+    function desbloquear() {
+        errorAcceso = ""
+        if (typeof securityController === "undefined") return
+        if (securityController.securityMode === "disable") {
+            if (!securityController.desactivarInicioSesion(claveInicio))
+                errorAcceso = "La contraseña no es correcta."
+        } else if (!securityController.iniciarSesion(claveInicio)) {
+            errorAcceso = "La contraseña no es correcta."
+        }
+        claveInicio = ""
+    }
+
+    function crearClaveAcceso() {
+        errorAcceso = ""
+        if (claveNueva.length < 8) {
+            errorAcceso = "Usa al menos 8 caracteres."
+            return
+        }
+        if (claveNueva !== claveConfirmar) {
+            errorAcceso = "Las contraseñas no coinciden."
+            return
+        }
+        var creada = securityController.securityMode === "enable"
+            ? securityController.activarInicioSesion(claveNueva, claveConfirmar)
+            : securityController.crearClaveDesdeQml(claveNueva, claveConfirmar)
+        if (!creada)
+            errorAcceso = "No se pudo guardar la contraseña."
+        claveNueva = ""
+        claveConfirmar = ""
+    }
+
+    Rectangle {
+        id: capaAcceso
+        anchors.fill: parent
+        z: 100000
+        visible: root.accesoPendiente
+        color: root.tema.fondoVentana
+        border.width: root.tema.grosorMarco
+        border.color: root.tema.marco
+
+        MouseArea { anchors.fill: parent }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 48, 410)
+            height: columnaAcceso.implicitHeight + 52
+            radius: 16
+            color: root.tema.dialogoFondo
+            border.width: 1
+            border.color: root.tema.panelBorde
+
+            ColumnLayout {
+                id: columnaAcceso
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 26
+                spacing: 12
+
+                Text {
+                    text: "✦  MI AGENDA DIGITAL"
+                    color: root.tema.acento
+                    font.pixelSize: 10
+                    font.bold: true
+                    Layout.alignment: Qt.AlignHCenter
+                }
+                Text {
+                    text: typeof securityController !== "undefined"
+                        && (securityController.securityMode === "setup"
+                            || securityController.securityMode === "enable")
+                        ? "Protege tu agenda"
+                        : (typeof securityController !== "undefined"
+                            && securityController.securityMode === "disable")
+                            ? "Desactivar inicio de sesión"
+                            : "Bienvenido de nuevo"
+                    color: root.tema.texto
+                    font.pixelSize: 23
+                    font.bold: true
+                    Layout.alignment: Qt.AlignHCenter
+                }
+
+                TextField {
+                    Layout.fillWidth: true
+                    visible: typeof securityController !== "undefined"
+                        && (securityController.securityMode === "setup"
+                            || securityController.securityMode === "enable")
+                    echoMode: TextInput.Password
+                    placeholderText: "Nueva contraseña (mín. 8 caracteres)"
+                    text: root.claveNueva
+                    onTextChanged: root.claveNueva = text
+                }
+                TextField {
+                    Layout.fillWidth: true
+                    visible: typeof securityController !== "undefined"
+                        && (securityController.securityMode === "setup"
+                            || securityController.securityMode === "enable")
+                    echoMode: TextInput.Password
+                    placeholderText: "Repite la contraseña"
+                    text: root.claveConfirmar
+                    onTextChanged: root.claveConfirmar = text
+                }
+                TextField {
+                    Layout.fillWidth: true
+                    visible: typeof securityController !== "undefined"
+                        && (securityController.securityMode === "login"
+                            || securityController.securityMode === "disable")
+                    echoMode: TextInput.Password
+                    placeholderText: "Contraseña"
+                    text: root.claveInicio
+                    onTextChanged: root.claveInicio = text
+                    onAccepted: root.desbloquear()
+                }
+                Text {
+                    visible: root.errorAcceso !== ""
+                    text: root.errorAcceso
+                    color: root.tema.peligro
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    visible: typeof securityController !== "undefined"
+                        && (securityController.securityMode === "setup"
+                            || securityController.securityMode === "enable")
+                    text: "Guardar contraseña"
+                    onClicked: root.crearClaveAcceso()
+                }
+                Button {
+                    Layout.fillWidth: true
+                    visible: typeof securityController !== "undefined"
+                        && securityController.securityMode === "setup"
+                    text: "Continuar sin contraseña"
+                    onClicked: securityController.continuarSinClave()
+                }
+                Button {
+                    Layout.fillWidth: true
+                    visible: typeof securityController !== "undefined"
+                        && (securityController.securityMode === "login"
+                            || securityController.securityMode === "disable")
+                    text: typeof securityController !== "undefined"
+                        && securityController.securityMode === "disable"
+                        ? "Desactivar inicio de sesión"
+                        : "Desbloquear agenda"
+                    onClicked: root.desbloquear()
+                }
+            }
+        }
+    }
+
     // Carpeta "Imágenes" del usuario (si existe) para abrir el selector directamente en ella
     readonly property url carpetaImagenes: {
         var p = StandardPaths.writableLocation(StandardPaths.PicturesLocation)
@@ -1395,7 +1552,8 @@ ApplicationWindow {
         root.posicionarVentana()
         // Mostrar solo cuando la primera página y el tema ya están preparados evita
         // enseñar el frame transparente/negro del sistema durante el arranque.
-        if (!(typeof iniciarMinimizado !== "undefined" && iniciarMinimizado))
+        var accesoObligatorio = root.accesoPendiente
+        if (!(typeof iniciarMinimizado !== "undefined" && iniciarMinimizado) || accesoObligatorio)
             Qt.callLater(function() { root.visible = true })
     }
 
@@ -2535,7 +2693,7 @@ ApplicationWindow {
             Text { opacity: root.edicionCorchoActiva ? 0 : 1;
                 Layout.fillWidth: true; text: "¿Eliminar la categoría «" + dialogoBorrarCategoria.nombre + "»?"; color: root.tema.texto; font.pixelSize: 15; font.bold: true; wrapMode: Text.WordWrap }
             Text { opacity: root.edicionCorchoActiva ? 0 : 1;
-                Layout.fillWidth: true; text: "Las notas no se borran: solo quedan sin categoría."; color: root.tema.textoSuave; font.pixelSize: 12; wrapMode: Text.WordWrap }
+                Layout.fillWidth: true; text: "Se eliminarán todas las notas de esta categoría, junto con sus imágenes y recordatorios."; color: root.tema.textoSuave; font.pixelSize: 12; wrapMode: Text.WordWrap }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
                 Item { Layout.fillWidth: true }

@@ -47,76 +47,117 @@ class WindowsSecurityController final : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool loginEnabled READ loginEnabled NOTIFY loginEnabledChanged)
+    Q_PROPERTY(QString securityMode READ securityMode NOTIFY securityModeChanged)
 public:
-    explicit WindowsSecurityController(QObject *parent = nullptr) : QObject(parent) {}
+    explicit WindowsSecurityController(QObject *parent = nullptr) : QObject(parent)
+    {
+        actualizarModoSeguridad();
+    }
 
     bool loginEnabled() const { return settings().value(QStringLiteral("Seguridad/loginEnabled"), false).toBool(); }
+    QString securityMode() const { return m_securityMode; }
 
     bool prepararInicio()
     {
+        actualizarModoSeguridad();
+        return true;
+    }
+
+    Q_INVOKABLE bool continuarSinClave()
+    {
         QSettings cfg = settings();
-        if (!cfg.value(QStringLiteral("Seguridad/decisionTomada"), false).toBool()) {
-            QMessageBox choice;
-            choice.setWindowTitle(QStringLiteral("Mi Agenda Digital"));
-            choice.setText(QStringLiteral("¿Cómo quieres abrir tu agenda?"));
-            choice.setInformativeText(QStringLiteral("Puedes usarla sin contraseña o protegerla con una contraseña."));
-            QPushButton *sinLogin = choice.addButton(QStringLiteral("Usar sin inicio de sesión"), QMessageBox::RejectRole);
-            QPushButton *conLogin = choice.addButton(QStringLiteral("Proteger con contraseña"), QMessageBox::AcceptRole);
-            choice.setDefaultButton(conLogin);
-            choice.exec();
-            if (choice.clickedButton() == sinLogin) {
-                cfg.setValue(QStringLiteral("Seguridad/decisionTomada"), true);
-                cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), false);
-                cfg.sync();
-            } else if (choice.clickedButton() == conLogin) {
-                if (!crearNuevaClave()) return false;
-                cfg.setValue(QStringLiteral("Seguridad/decisionTomada"), true);
-                cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), true);
-                cfg.sync();
-            } else {
-                return false;
-            }
-        }
-        if (!loginEnabled()) return true;
-        for (int intento = 0; intento < 3; ++intento) {
-            bool ok = false;
-            const QString ingreso = solicitarContrasena(QStringLiteral("Introduce tu contraseña:"), &ok);
-            if (!ok) return false;
-            if (verificar(ingreso)) return true;
-            QMessageBox::warning(nullptr, QStringLiteral("Contraseña incorrecta"), QStringLiteral("La contraseña no es correcta."));
-        }
-        return false;
+        cfg.setValue(QStringLiteral("Seguridad/decisionTomada"), true);
+        cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), false);
+        cfg.remove(QStringLiteral("Seguridad/salt"));
+        cfg.remove(QStringLiteral("Seguridad/passwordHash"));
+        cfg.sync();
+        if (cfg.status() != QSettings::NoError) return false;
+        actualizarModoSeguridad();
+        emit loginEnabledChanged();
+        return true;
+    }
+
+    Q_INVOKABLE bool crearClaveDesdeQml(const QString &nueva, const QString &confirmacion)
+    {
+        if (nueva.size() < 8) return false;
+        if (nueva != confirmacion) return false;
+        if (!guardarClave(nueva)) return false;
+        QSettings cfg = settings();
+        cfg.setValue(QStringLiteral("Seguridad/decisionTomada"), true);
+        cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), true);
+        cfg.sync();
+        if (cfg.status() != QSettings::NoError) return false;
+        m_securityMode = QStringLiteral("none");
+        emit securityModeChanged();
+        emit loginEnabledChanged();
+        return true;
+    }
+
+    Q_INVOKABLE bool iniciarSesion(const QString &password)
+    {
+        if (!verificar(password)) return false;
+        m_securityMode = QStringLiteral("none");
+        emit securityModeChanged();
+        return true;
     }
 
     Q_INVOKABLE void configurarLogin()
     {
-        if (loginEnabled()) {
-            bool ok = false;
-            const QString actual = QInputDialog::getText(nullptr, QStringLiteral("Desactivar inicio de sesión"),
-                QStringLiteral("Introduce la contraseña actual:"), QLineEdit::Password, QString(), &ok);
-            if (!ok || !verificar(actual)) {
-                if (ok) QMessageBox::warning(nullptr, QStringLiteral("Contraseña incorrecta"), QStringLiteral("No se modificó la configuración."));
-                return;
-            }
-            QSettings cfg = settings();
-            cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), false);
-            cfg.remove(QStringLiteral("Seguridad/salt"));
-            cfg.remove(QStringLiteral("Seguridad/passwordHash"));
-            cfg.sync();
-        } else {
-            if (!crearNuevaClave()) return;
-            QSettings cfg = settings();
-            cfg.setValue(QStringLiteral("Seguridad/decisionTomada"), true);
-            cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), true);
-            cfg.sync();
-        }
+        m_securityMode = loginEnabled() ? QStringLiteral("disable") : QStringLiteral("enable");
+        emit securityModeChanged();
+    }
+
+    Q_INVOKABLE bool desactivarInicioSesion(const QString &password)
+    {
+        if (!verificar(password)) return false;
+        QSettings cfg = settings();
+        cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), false);
+        cfg.remove(QStringLiteral("Seguridad/salt"));
+        cfg.remove(QStringLiteral("Seguridad/passwordHash"));
+        cfg.sync();
+        if (cfg.status() != QSettings::NoError) return false;
+        m_securityMode = QStringLiteral("none");
+        emit securityModeChanged();
         emit loginEnabledChanged();
+        return true;
+    }
+
+    Q_INVOKABLE bool activarInicioSesion(const QString &nueva, const QString &confirmacion)
+    {
+        if (nueva.size() < 8 || nueva != confirmacion) return false;
+        if (!guardarClave(nueva)) return false;
+        QSettings cfg = settings();
+        cfg.setValue(QStringLiteral("Seguridad/decisionTomada"), true);
+        cfg.setValue(QStringLiteral("Seguridad/loginEnabled"), true);
+        cfg.sync();
+        if (cfg.status() != QSettings::NoError) return false;
+        m_securityMode = QStringLiteral("none");
+        emit securityModeChanged();
+        emit loginEnabledChanged();
+        return true;
     }
 
 signals:
     void loginEnabledChanged();
+    void securityModeChanged();
 
 private:
+    QString m_securityMode = QStringLiteral("setup");
+
+    void actualizarModoSeguridad()
+    {
+        QSettings cfg = settings();
+        const QString anterior = m_securityMode;
+        if (!cfg.value(QStringLiteral("Seguridad/decisionTomada"), false).toBool()) {
+            m_securityMode = QStringLiteral("setup");
+        } else if (loginEnabled()) {
+            m_securityMode = QStringLiteral("login");
+        } else {
+            m_securityMode = QStringLiteral("none");
+        }
+        if (anterior != m_securityMode) emit securityModeChanged();
+    }
+
     static QSettings settings() { return QSettings(); }
 
     static QString solicitarContrasena(const QString &mensaje, bool *ok)
@@ -220,6 +261,11 @@ private:
             QMessageBox::warning(nullptr, QStringLiteral("Contraseña no válida"), QStringLiteral("Las contraseñas no coinciden."));
             return false;
         }
+        return guardarClave(nueva);
+    }
+
+    bool guardarClave(const QString &nueva)
+    {
         QByteArray salt;
         for (int i = 0; i < 4; ++i) {
             const quint32 r = QRandomGenerator::system()->generate();

@@ -826,16 +826,88 @@ bool Database::eliminarCategoria(const QString &nombre)
     QSqlDatabase db = m_databaseManager.database();
     if (!db.transaction()) return false;
 
-    QSqlQuery quitar(db);
-    quitar.prepare(QStringLiteral("UPDATE eventos SET categoria = '' WHERE categoria = :nombre COLLATE NOCASE"));
-    quitar.bindValue(QStringLiteral(":nombre"), nombre);
+    QSqlQuery seleccionar(db);
+    seleccionar.prepare(QStringLiteral("SELECT id FROM eventos WHERE categoria = :nombre COLLATE NOCASE"));
+    seleccionar.bindValue(QStringLiteral(":nombre"), nombre);
+    if (!seleccionar.exec()) {
+        db.rollback();
+        setError(seleccionar.lastError().text());
+        return false;
+    }
+
+    QList<int> idsNotas;
+    QStringList rutasImagenes;
+    while (seleccionar.next()) {
+        const int id = seleccionar.value(0).toInt();
+        idsNotas.append(id);
+
+        QSqlQuery seleccionarImagenes(db);
+        seleccionarImagenes.prepare(QStringLiteral("SELECT ruta FROM imagenes_eventos WHERE evento_id = :id"));
+        seleccionarImagenes.bindValue(QStringLiteral(":id"), id);
+        if (!seleccionarImagenes.exec()) {
+            db.rollback();
+            setError(seleccionarImagenes.lastError().text());
+            return false;
+        }
+        while (seleccionarImagenes.next())
+            rutasImagenes.append(seleccionarImagenes.value(0).toString());
+    }
+
+    for (const int id : idsNotas) {
+        QSqlQuery borrarDependencias(db);
+        borrarDependencias.prepare(QStringLiteral(
+            "DELETE FROM recordatorios WHERE evento_id = :id"));
+        borrarDependencias.bindValue(QStringLiteral(":id"), id);
+        if (!borrarDependencias.exec()) {
+            db.rollback();
+            setError(borrarDependencias.lastError().text());
+            return false;
+        }
+
+        borrarDependencias.prepare(QStringLiteral(
+            "DELETE FROM imagenes_eventos WHERE evento_id = :id"));
+        borrarDependencias.bindValue(QStringLiteral(":id"), id);
+        if (!borrarDependencias.exec()) {
+            db.rollback();
+            setError(borrarDependencias.lastError().text());
+            return false;
+        }
+
+        borrarDependencias.prepare(QStringLiteral(
+            "DELETE FROM sync_ids WHERE event_id = :id"));
+        borrarDependencias.bindValue(QStringLiteral(":id"), id);
+        borrarDependencias.exec();
+    }
 
     QSqlQuery borrar(db);
-    borrar.prepare(QStringLiteral("DELETE FROM categorias WHERE nombre = :nombre"));
+    borrar.prepare(QStringLiteral(
+        "DELETE FROM eventos WHERE categoria = :nombre COLLATE NOCASE"));
     borrar.bindValue(QStringLiteral(":nombre"), nombre);
 
-    if (!quitar.exec() || !borrar.exec() || !db.commit()) { db.rollback(); return false; }
-    setError(QString()); cargarCategorias(); reloadEventos(); return true;
+    QSqlQuery borrarCategoria(db);
+    borrarCategoria.prepare(QStringLiteral("DELETE FROM categorias WHERE nombre = :nombre COLLATE NOCASE"));
+    borrarCategoria.bindValue(QStringLiteral(":nombre"), nombre);
+
+    if (!borrar.exec() || !borrarCategoria.exec() || !db.commit()) {
+        db.rollback();
+        setError(db.lastError().text());
+        return false;
+    }
+
+    for (const QString &ruta : rutasImagenes) {
+        QSqlQuery usada(db);
+        usada.prepare(QStringLiteral("SELECT COUNT(*) FROM imagenes_eventos WHERE ruta = :ruta"));
+        usada.bindValue(QStringLiteral(":ruta"), ruta);
+        if (usada.exec() && usada.next() && usada.value(0).toInt() == 0)
+            QFile::remove(ruta);
+    }
+
+    setError(QString());
+    ++m_imagenesVersion;
+    emit imagenesChanged();
+    cargarCategorias();
+    reloadEventos();
+    return true;
 }
 
 bool Database::renombrarCategoria(const QString &actual, const QString &nuevo)
