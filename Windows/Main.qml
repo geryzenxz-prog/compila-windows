@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import QtQuick.Window
 import QtCore
 import QtQuick.Shapes
 import Qt.labs.folderlistmodel
@@ -247,13 +248,17 @@ ApplicationWindow {
         claveConfirmar = ""
     }
 
-    Rectangle {
+    Window {
         id: capaAcceso
-        anchors.fill: parent
-        z: 100000
+        width: 460
+        height: columnaAcceso.implicitHeight + 104
+        x: Screen.virtualX + (Screen.width - width) / 2
+        y: Screen.virtualY + (Screen.height - height) / 2
         visible: root.accesoPendiente
+        modality: Qt.ApplicationModal
+        flags: Qt.Dialog | Qt.WindowStaysOnTopHint
         color: "transparent"
-        border.width: 0
+        title: "Mi Agenda Digital"
 
         MouseArea { anchors.fill: parent }
 
@@ -367,6 +372,19 @@ ApplicationWindow {
                     font.pixelSize: 10
                     Layout.alignment: Qt.AlignRight
                 }
+            }
+        }
+    }
+
+    Connections {
+        target: typeof securityController !== "undefined" ? securityController : null
+        function onSecurityModeChanged() {
+            if (root.accesoPendiente) {
+                root.hide()
+            } else if (!(typeof iniciarMinimizado !== "undefined" && iniciarMinimizado)) {
+                root.show()
+                root.raise()
+                root.requestActivate()
             }
         }
     }
@@ -1557,8 +1575,8 @@ ApplicationWindow {
         root.posicionarVentana()
         // Mostrar solo cuando la primera página y el tema ya están preparados evita
         // enseñar el frame transparente/negro del sistema durante el arranque.
-        var accesoObligatorio = root.accesoPendiente
-        if (!(typeof iniciarMinimizado !== "undefined" && iniciarMinimizado) || accesoObligatorio)
+        if (!root.accesoPendiente
+                && !(typeof iniciarMinimizado !== "undefined" && iniciarMinimizado))
             Qt.callLater(function() { root.visible = true })
     }
 

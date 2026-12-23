@@ -359,7 +359,8 @@ int main(int argc, char *argv[])
     qInfo() << "Agenda cargada. Ventanas:" << engine.rootObjects().size();
     // Recién ahora (la agenda ya existe) se activa el cierre al cerrar la última ventana.
     QApplication::setQuitOnLastWindowClosed(true);
-    if (startMinimized && !engine.rootObjects().isEmpty())
+    if (startMinimized && securityController.securityMode() == QStringLiteral("none")
+        && !engine.rootObjects().isEmpty())
         if (auto *w = qobject_cast<QWindow *>(engine.rootObjects().first())) w->showMinimized();
 #endif
 

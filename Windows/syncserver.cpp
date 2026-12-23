@@ -93,7 +93,7 @@ void SyncServer::handleSocket(QTcpSocket *s) {
     const QByteArray method=first[0]; const QUrl url=QUrl::fromEncoded(first[1]); const QString path=url.path();
     int contentLength=0;
     for(const auto &line:lines) { if(line.toLower().startsWith("content-length:")) contentLength=line.mid(line.indexOf(':')+1).trimmed().toInt(); }
-    if(contentLength > 12*1024*1024) { s->disconnectFromHost(); return; }
+    if(contentLength < 0 || contentLength > 64*1024*1024) { s->disconnectFromHost(); return; }
     if(body.size()<contentLength) return;
     QJsonObject input; if(contentLength>0) input=QJsonDocument::fromJson(body.left(contentLength)).object();
     QJsonObject out; int status=200;
@@ -108,15 +108,52 @@ void SyncServer::handleSocket(QTcpSocket *s) {
         const QString token=input.value("token").toString();
         if(token.isEmpty() || !m_pairTokens.contains(token)) status=401;
         else {
-            m_database->importarCategoriasSync(input.value("categories").toArray());
-            const QJsonArray incoming=input.value("notes").toArray();
-            const int added=m_database->importarNotasSync(incoming);
-            out.insert("notes",m_database->exportarNotasSync());
-            out.insert("categories",m_database->exportarCategoriasSync()); out.insert("added",added);
+            QJsonValue notesValue = input.value("notes");
+            if (notesValue.isUndefined()) notesValue = input.value("events");
+            if (notesValue.isUndefined()) notesValue = input.value("notas");
+            QJsonArray incoming;
+            if (notesValue.isArray()) {
+                incoming = notesValue.toArray();
+            } else if (notesValue.isObject()) {
+                const QJsonObject notesObject = notesValue.toObject();
+                for (auto it = notesObject.constBegin(); it != notesObject.constEnd(); ++it) {
+                    if (it.value().isObject()) {
+                        QJsonObject note = it.value().toObject();
+                        if (note.value("uid").isUndefined() && note.value("uuid").isUndefined()
+                            && note.value("id").isUndefined())
+                            note.insert("uid", it.key());
+                        incoming.append(note);
+                    } else {
+                        incoming.append(it.value());
+                    }
+                }
+            }
+            if (notesValue.isUndefined() || (!notesValue.isArray() && !notesValue.isObject())) {
+                status=400;
+                out.insert("error",QStringLiteral("La solicitud no contiene una lista de notas."));
+            } else {
+                const int added=m_database->importarNotasSync(incoming);
+                if (!m_database->ultimoError().isEmpty()) {
+                    status=500;
+                    out.insert("error",m_database->ultimoError());
+                } else {
+                    m_database->importarCategoriasSync(input.value("categories").toArray());
+                    out.insert("notes",m_database->exportarNotasSync());
+                    if (!m_database->ultimoError().isEmpty()) {
+                        status=500;
+                        out.insert("error",m_database->ultimoError());
+                        out.remove("notes");
+                    } else {
+                        out.insert("categories",m_database->exportarCategoriasSync());
+                        out.insert("added",added);
+                    }
+                }
+            }
         }
     } else status=404;
     const QByteArray payload=QJsonDocument(out).toJson(QJsonDocument::Compact);
-    QByteArray response="HTTP/1.1 "+QByteArray::number(status)+(status==200?" OK":status==401?" Unauthorized":status==429?" Too Many Requests":" Error")+"\r\n";
+    const QByteArray reason=status==200?" OK":status==400?" Bad Request":status==401?" Unauthorized":status==429?" Too Many Requests":status==500?" Internal Server Error":" Error";
+    QByteArray response="HTTP/1.1 "+QByteArray::number(status)+reason+"\r\n";
     response+="Content-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nAccess-Control-Allow-Private-Network: true\r\nConnection: close\r\nContent-Length: "+QByteArray::number(payload.size())+"\r\n\r\n"+payload;
     s->write(response); s->disconnectFromHost();
 }

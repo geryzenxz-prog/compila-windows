@@ -20,7 +20,7 @@ Interfaz y datos
 
 Sincronización
 --------------
-La conexión LAN solicita la IP que muestra el escritorio y no usa PIN. El servidor temporal escucha en TCP/43821 mientras el usuario mantiene abierta la sincronización. Las notas se emparejan por UID: una nota entrante existente actualiza su título, fechas, texto, categoría y estado fijado; una UID nueva agrega una nota. Las marcas de borrado entrantes se ignoran y el servidor devuelve las notas completas para que el cliente web las combine por UID sin borrar las que ya tenga. Las imágenes de una nota se importan al crearla, pero no se reemplazan en una actualización. Recordatorios y stickers no se sincronizan.
+La ventana de inicio de sesión se presenta por separado y la agenda permanece oculta hasta desbloquearla. La conexión LAN solicita la IP que muestra el escritorio y no usa PIN. El servidor temporal escucha en TCP/43821 mientras el usuario mantiene abierta la sincronización. Las notas se emparejan por UID: una nota entrante existente actualiza los campos recibidos y una UID nueva agrega una nota. Se aceptan las claves inglesas y españolas habituales; las marcas de borrado se ignoran. El servidor devuelve las notas completas para que el cliente web las combine por UID sin borrar las que ya tenga. Las imágenes nuevas se reciben tanto al agregar como al actualizar una nota y se deduplican por contenido; los límites son 8 MiB por imagen y 64 MiB por solicitud. Recordatorios y stickers no se sincronizan.
 
 El código de la aplicación web no está incluido en este repositorio. Para completar la sincronización de extremo a extremo, el cliente web debe actualizar por UID las notas que ya existen y agregar las nuevas, sin eliminar notas que no aparezcan en la respuesta.
 

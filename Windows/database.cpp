@@ -65,11 +65,46 @@ static bool ensureSyncTables(const QSqlDatabase &db, QString *error)
     QSqlQuery query(db);
     if (!query.exec(QStringLiteral(
             "CREATE TABLE IF NOT EXISTS sync_ids ("
-            "uid TEXT PRIMARY KEY, event_id INTEGER NOT NULL UNIQUE)"))) {
+            "uid TEXT PRIMARY KEY, event_id INTEGER NOT NULL UNIQUE)"))
+        || !query.exec(QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS sync_image_hashes ("
+            "uid TEXT NOT NULL, image_hash TEXT NOT NULL, "
+            "PRIMARY KEY(uid, image_hash))"))) {
         if (error) *error = query.lastError().text();
         return false;
     }
     return true;
+}
+
+static QJsonValue syncField(const QJsonObject &object, const QStringList &names)
+{
+    for (const QString &name : names) {
+        const QJsonValue value = object.value(name);
+        if (!value.isUndefined() && !value.isNull()) return value;
+    }
+    return QJsonValue(QJsonValue::Undefined);
+}
+
+static QString syncImageDataUrl(const QJsonValue &value)
+{
+    QString dataUrl;
+    if (value.isString()) {
+        dataUrl = value.toString().trimmed();
+    } else if (value.isObject()) {
+        const QJsonObject image = value.toObject();
+        dataUrl = syncField(image, {QStringLiteral("dataUrl"), QStringLiteral("dataURL"),
+                                    QStringLiteral("data"), QStringLiteral("base64"),
+                                    QStringLiteral("src"), QStringLiteral("url"),
+                                    QStringLiteral("image"), QStringLiteral("imagen")})
+                      .toString().trimmed();
+    }
+    if (dataUrl.isEmpty()) return {};
+    if (!dataUrl.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive))
+        dataUrl.prepend(QStringLiteral("data:image/png;base64,"));
+    const int comma = dataUrl.indexOf(QLatin1Char(','));
+    if (comma < 0 || !dataUrl.left(comma).contains(QStringLiteral("base64"), Qt::CaseInsensitive))
+        return {};
+    return dataUrl;
 }
 
 namespace {
@@ -1822,10 +1857,23 @@ int Database::importarNotasSync(const QJsonArray &notas) {
     int agregadas = 0;
     bool huboCambios = false;
     for (const QJsonValue &value : notas) {
-        if (!value.isObject()) continue;
+        if (!value.isObject()) {
+            db.rollback();
+            setError(QStringLiteral("La lista de notas contiene un elemento no válido."));
+            return 0;
+        }
         const QJsonObject note = value.toObject();
-        const QString uid = note.value(QStringLiteral("uid")).toString().trimmed();
-        if (uid.isEmpty()) continue;
+        if (note.value(QStringLiteral("deleted")).toBool()) continue;
+        const QJsonValue uidValue = syncField(note, {QStringLiteral("uid"), QStringLiteral("uuid"),
+                                                     QStringLiteral("syncId"), QStringLiteral("sync_id"),
+                                                     QStringLiteral("id")});
+        QString uid = uidValue.toVariant().toString().trimmed();
+        if (uidValue.isDouble()) uid.prepend(QStringLiteral("id:"));
+        if (uid.isEmpty()) {
+            db.rollback();
+            setError(QStringLiteral("Una nota sincronizada no incluye uid, uuid ni id."));
+            return 0;
+        }
 
         QSqlQuery mapped(db);
         mapped.prepare(QStringLiteral("SELECT event_id FROM sync_ids WHERE uid = ?"));
@@ -1839,16 +1887,28 @@ int Database::importarNotasSync(const QJsonArray &notas) {
         const int eventId = existsLocally ? mapped.value(0).toInt() : 0;
         mapped.finish();
 
-        if (note.value(QStringLiteral("deleted")).toBool()) continue;
-
-        QString title = note.value(QStringLiteral("title")).toString().trimmed();
-        if (title.isEmpty()) title = QStringLiteral("Nota sin título");
-        QString date = note.value(QStringLiteral("date")).toString();
-        QString time = note.value(QStringLiteral("time")).toString();
-        QString notesText = note.value(QStringLiteral("notes")).toString();
-        QString creation = note.value(QStringLiteral("creationDate")).toString();
-        QString category = note.value(QStringLiteral("category")).toString().trimmed();
-        bool pinned = note.value(QStringLiteral("pinned")).toBool();
+        const QJsonValue titleValue = syncField(note, {QStringLiteral("title"), QStringLiteral("titulo"),
+                                                        QStringLiteral("name"), QStringLiteral("nombre")});
+        const QJsonValue dateValue = syncField(note, {QStringLiteral("date"), QStringLiteral("fecha")});
+        const QJsonValue timeValue = syncField(note, {QStringLiteral("time"), QStringLiteral("hora")});
+        const QJsonValue notesValue = syncField(note, {QStringLiteral("notes"), QStringLiteral("notas"),
+                                                        QStringLiteral("content"), QStringLiteral("contenido"),
+                                                        QStringLiteral("body"), QStringLiteral("text")});
+        const QJsonValue creationValue = syncField(note, {QStringLiteral("creationDate"),
+                                                          QStringLiteral("fechaCreacion"),
+                                                          QStringLiteral("fecha_creacion")});
+        const QJsonValue categoryValue = syncField(note, {QStringLiteral("category"),
+                                                          QStringLiteral("categoria")});
+        const QJsonValue pinnedValue = syncField(note, {QStringLiteral("pinned"),
+                                                        QStringLiteral("fijada")});
+        QString title = titleValue.toString().trimmed();
+        if (title.isEmpty() && !existsLocally) title = QStringLiteral("Nota sin título");
+        QString date = dateValue.toString();
+        QString time = timeValue.toString();
+        QString notesText = notesValue.toString();
+        QString creation = creationValue.toString();
+        QString category = categoryValue.toString().trimmed();
+        bool pinned = pinnedValue.toBool();
 
         if (existsLocally) {
             QSqlQuery current(db);
@@ -1863,13 +1923,13 @@ int Database::importarNotasSync(const QJsonArray &notas) {
                              : current.lastError().text());
                 return 0;
             }
-            if (!note.contains(QStringLiteral("title"))) title = current.value(0).toString();
-            if (!note.contains(QStringLiteral("date"))) date = current.value(1).toString();
-            if (!note.contains(QStringLiteral("time"))) time = current.value(2).toString();
-            if (!note.contains(QStringLiteral("notes"))) notesText = current.value(3).toString();
+            if (titleValue.isUndefined()) title = current.value(0).toString();
+            if (dateValue.isUndefined()) date = current.value(1).toString();
+            if (timeValue.isUndefined()) time = current.value(2).toString();
+            if (notesValue.isUndefined()) notesText = current.value(3).toString();
             if (creation.isEmpty()) creation = current.value(4).toString();
-            if (!note.contains(QStringLiteral("category"))) category = current.value(5).toString();
-            if (!note.contains(QStringLiteral("pinned"))) pinned = current.value(6).toBool();
+            if (categoryValue.isUndefined()) category = current.value(5).toString();
+            if (pinnedValue.isUndefined()) pinned = current.value(6).toBool();
             current.finish();
 
             const Event event(eventId, title, date, time, notesText, creation, category, pinned);
@@ -1895,14 +1955,70 @@ int Database::importarNotasSync(const QJsonArray &notas) {
                 setError(map.lastError().text());
                 return 0;
             }
-            for (const QJsonValue &image : note.value(QStringLiteral("images")).toArray()) {
-                if (image.isString() && !m_imageRepository.addFromDataUrl(newId, image.toString())) {
-                    db.rollback();
-                    setError(m_imageRepository.lastError());
-                    return 0;
-                }
-            }
             ++agregadas;
+        }
+
+        QJsonValue imagesValue = syncField(note, {QStringLiteral("images"), QStringLiteral("imagenes"),
+                                                  QStringLiteral("attachments"), QStringLiteral("archivos")});
+        QJsonArray images;
+        if (imagesValue.isArray()) images = imagesValue.toArray();
+        else if (imagesValue.isObject()) images.append(imagesValue);
+        QSet<QByteArray> existingHashes;
+        const QVariantList storedImages = m_imageRepository.fetchForEvent(existsLocally ? eventId : m_eventRepository.lastInsertedId());
+        for (const QVariant &stored : storedImages) {
+            const QString path = stored.toMap().value(QStringLiteral("ruta")).toString();
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) continue;
+            const QByteArray bytes = file.read(8 * 1024 * 1024 + 1);
+            if (!bytes.isEmpty() && bytes.size() <= 8 * 1024 * 1024)
+                existingHashes.insert(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256));
+        }
+        QSqlQuery knownImageHashes(db);
+        knownImageHashes.prepare(QStringLiteral("SELECT image_hash FROM sync_image_hashes WHERE uid = ?"));
+        knownImageHashes.addBindValue(uid);
+        if (!knownImageHashes.exec()) {
+            db.rollback();
+            setError(knownImageHashes.lastError().text());
+            return 0;
+        }
+        while (knownImageHashes.next())
+            existingHashes.insert(QByteArray::fromHex(knownImageHashes.value(0).toByteArray()));
+        knownImageHashes.finish();
+
+        const int imageEventId = existsLocally ? eventId : m_eventRepository.lastInsertedId();
+        for (const QJsonValue &image : images) {
+            const QString dataUrl = syncImageDataUrl(image);
+            if (dataUrl.isEmpty()) {
+                db.rollback();
+                setError(QStringLiteral("La sincronización recibió una imagen con formato no válido."));
+                return 0;
+            }
+            const QByteArray bytes = QByteArray::fromBase64(
+                dataUrl.mid(dataUrl.indexOf(QLatin1Char(',')) + 1).toLatin1());
+            if (bytes.isEmpty() || bytes.size() > 8 * 1024 * 1024) {
+                db.rollback();
+                setError(QStringLiteral("La imagen sincronizada está vacía o supera el límite de 8 MiB."));
+                return 0;
+            }
+            const QByteArray hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+            if (existingHashes.contains(hash)) continue;
+            if (!m_imageRepository.addFromDataUrl(imageEventId, dataUrl)) {
+                db.rollback();
+                setError(m_imageRepository.lastError());
+                return 0;
+            }
+            QSqlQuery saveImageHash(db);
+            saveImageHash.prepare(QStringLiteral(
+                "INSERT INTO sync_image_hashes(uid, image_hash) VALUES(?, ?)"));
+            saveImageHash.addBindValue(uid);
+            saveImageHash.addBindValue(QString::fromLatin1(hash.toHex()));
+            if (!saveImageHash.exec()) {
+                db.rollback();
+                setError(saveImageHash.lastError().text());
+                return 0;
+            }
+            existingHashes.insert(hash);
+            huboCambios = true;
         }
 
         if (!category.isEmpty()) {
