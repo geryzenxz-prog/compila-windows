@@ -252,9 +252,8 @@ ApplicationWindow {
         anchors.fill: parent
         z: 100000
         visible: root.accesoPendiente
-        color: root.tema.fondoVentana
-        border.width: root.tema.grosorMarco
-        border.color: root.tema.marco
+        color: "transparent"
+        border.width: 0
 
         MouseArea { anchors.fill: parent }
 
@@ -361,6 +360,12 @@ ApplicationWindow {
                         ? "Desactivar inicio de sesión"
                         : "Desbloquear agenda"
                     onClicked: root.desbloquear()
+                }
+                Text {
+                    text: "By GerDark"
+                    color: root.tema.textoTenue
+                    font.pixelSize: 10
+                    Layout.alignment: Qt.AlignRight
                 }
             }
         }

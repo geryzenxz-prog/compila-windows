@@ -111,9 +111,7 @@ void SyncServer::handleSocket(QTcpSocket *s) {
             m_database->importarCategoriasSync(input.value("categories").toArray());
             const QJsonArray incoming=input.value("notes").toArray();
             const int added=m_database->importarNotasSync(incoming);
-            QStringList knownUids; const QJsonArray known=input.value("knownUids").toArray();
-            for(const QJsonValue &v:known) if(v.isString()) knownUids << v.toString();
-            out.insert("notes",m_database->exportarNotasSync(knownUids));
+            out.insert("notes",m_database->exportarNotasSync());
             out.insert("categories",m_database->exportarCategoriasSync()); out.insert("added",added);
         }
     } else status=404;

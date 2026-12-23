@@ -60,6 +60,18 @@ static QString resolverCarpetaAgendaHome()
     return base;
 }
 
+static bool ensureSyncTables(const QSqlDatabase &db, QString *error)
+{
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS sync_ids ("
+            "uid TEXT PRIMARY KEY, event_id INTEGER NOT NULL UNIQUE)"))) {
+        if (error) *error = query.lastError().text();
+        return false;
+    }
+    return true;
+}
+
 namespace {
 quint32 calcCrc32(const QByteArray &data)
 {
@@ -1801,76 +1813,179 @@ bool Database::iniciarSincronizacion() {
 void Database::detenerSincronizacion() { m_syncServer.stop(); }
 
 int Database::importarNotasSync(const QJsonArray &notas) {
-    if(!m_databaseManager.isOpen() && !initDatabase()) return 0;
-    QSqlDatabase db=m_databaseManager.database();
-    QSqlQuery q(db);
-    if(!q.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS sync_ids (uid TEXT PRIMARY KEY, event_id INTEGER NOT NULL UNIQUE)"))) { setError(q.lastError().text()); return 0; }
-    int agregadas=0;
-    if(!db.transaction()) return 0;
-    for(const QJsonValue &v:notas) {
-        if(!v.isObject()) continue;
-        const QJsonObject o=v.toObject();
-        const QString uid=o.value(QStringLiteral("uid")).toString().trimmed();
-        QString title=o.value(QStringLiteral("title")).toString().trimmed();
-        if(o.value(QStringLiteral("deleted")).toBool() || uid.isEmpty()) continue;
-        if(title.isEmpty()) title=QStringLiteral("Nota sin título");
-        QSqlQuery exists(db); exists.prepare(QStringLiteral("SELECT 1 FROM sync_ids WHERE uid=?")); exists.addBindValue(uid);
-        if(!exists.exec() || exists.next()) continue;
-        const QString category=o.value(QStringLiteral("category")).toString().trimmed();
-        const QString notes=o.value(QStringLiteral("notes")).toString();
-        const QString creation=o.value(QStringLiteral("creationDate")).toString();
-        const Event event(0,title,QString(),QString(),notes,creation,category,o.value(QStringLiteral("pinned")).toBool());
-        if(!m_eventRepository.addWithCreationDate(event,creation)) continue;
-        const int id=m_eventRepository.lastInsertedId();
-        QSqlQuery map(db); map.prepare(QStringLiteral("INSERT OR IGNORE INTO sync_ids(uid,event_id) VALUES(?,?)")); map.addBindValue(uid); map.addBindValue(id);
-        if(!map.exec()) continue;
-        const QJsonArray images=o.value(QStringLiteral("images")).toArray();
-        for(const QJsonValue &img:images) if(img.isString()) m_imageRepository.addFromDataUrl(id,img.toString());
-        if(!category.isEmpty()) { QSqlQuery cat(db); cat.prepare(QStringLiteral("INSERT OR IGNORE INTO categorias(nombre, orden) VALUES(?, COALESCE((SELECT MAX(orden) + 1 FROM categorias), 0))")); cat.addBindValue(category); cat.exec(); }
-        ++agregadas;
+    if (!m_databaseManager.isOpen() && !initDatabase()) return 0;
+    QSqlDatabase db = m_databaseManager.database();
+    QString error;
+    if (!ensureSyncTables(db, &error)) { setError(error); return 0; }
+    if (!db.transaction()) { setError(db.lastError().text()); return 0; }
+
+    int agregadas = 0;
+    bool huboCambios = false;
+    for (const QJsonValue &value : notas) {
+        if (!value.isObject()) continue;
+        const QJsonObject note = value.toObject();
+        const QString uid = note.value(QStringLiteral("uid")).toString().trimmed();
+        if (uid.isEmpty()) continue;
+
+        QSqlQuery mapped(db);
+        mapped.prepare(QStringLiteral("SELECT event_id FROM sync_ids WHERE uid = ?"));
+        mapped.addBindValue(uid);
+        if (!mapped.exec()) {
+            db.rollback();
+            setError(mapped.lastError().text());
+            return 0;
+        }
+        const bool existsLocally = mapped.next();
+        const int eventId = existsLocally ? mapped.value(0).toInt() : 0;
+        mapped.finish();
+
+        if (note.value(QStringLiteral("deleted")).toBool()) continue;
+
+        QString title = note.value(QStringLiteral("title")).toString().trimmed();
+        if (title.isEmpty()) title = QStringLiteral("Nota sin título");
+        QString date = note.value(QStringLiteral("date")).toString();
+        QString time = note.value(QStringLiteral("time")).toString();
+        QString notesText = note.value(QStringLiteral("notes")).toString();
+        QString creation = note.value(QStringLiteral("creationDate")).toString();
+        QString category = note.value(QStringLiteral("category")).toString().trimmed();
+        bool pinned = note.value(QStringLiteral("pinned")).toBool();
+
+        if (existsLocally) {
+            QSqlQuery current(db);
+            current.prepare(QStringLiteral(
+                "SELECT titulo, fecha, hora, notas, fecha_creacion, categoria, COALESCE(fijada, 0) "
+                "FROM eventos WHERE id = ?"));
+            current.addBindValue(eventId);
+            if (!current.exec() || !current.next()) {
+                db.rollback();
+                setError(current.lastError().text().isEmpty()
+                             ? QStringLiteral("No se encontró la nota sincronizada.")
+                             : current.lastError().text());
+                return 0;
+            }
+            if (!note.contains(QStringLiteral("title"))) title = current.value(0).toString();
+            if (!note.contains(QStringLiteral("date"))) date = current.value(1).toString();
+            if (!note.contains(QStringLiteral("time"))) time = current.value(2).toString();
+            if (!note.contains(QStringLiteral("notes"))) notesText = current.value(3).toString();
+            if (creation.isEmpty()) creation = current.value(4).toString();
+            if (!note.contains(QStringLiteral("category"))) category = current.value(5).toString();
+            if (!note.contains(QStringLiteral("pinned"))) pinned = current.value(6).toBool();
+            current.finish();
+
+            const Event event(eventId, title, date, time, notesText, creation, category, pinned);
+            if (!m_eventRepository.update(event) || !m_eventRepository.setPinned(eventId, pinned)) {
+                db.rollback();
+                setError(m_eventRepository.lastError());
+                return 0;
+            }
+        } else {
+            const Event event(0, title, date, time, notesText, creation, category, pinned);
+            if (!m_eventRepository.addWithCreationDate(event, creation)) {
+                db.rollback();
+                setError(m_eventRepository.lastError());
+                return 0;
+            }
+            const int newId = m_eventRepository.lastInsertedId();
+            QSqlQuery map(db);
+            map.prepare(QStringLiteral("INSERT INTO sync_ids(uid, event_id) VALUES(?, ?)"));
+            map.addBindValue(uid);
+            map.addBindValue(newId);
+            if (!map.exec()) {
+                db.rollback();
+                setError(map.lastError().text());
+                return 0;
+            }
+            for (const QJsonValue &image : note.value(QStringLiteral("images")).toArray()) {
+                if (image.isString() && !m_imageRepository.addFromDataUrl(newId, image.toString())) {
+                    db.rollback();
+                    setError(m_imageRepository.lastError());
+                    return 0;
+                }
+            }
+            ++agregadas;
+        }
+
+        if (!category.isEmpty()) {
+            QSqlQuery categoryQuery(db);
+            categoryQuery.prepare(QStringLiteral(
+                "INSERT OR IGNORE INTO categorias(nombre, orden) "
+                "VALUES(?, COALESCE((SELECT MAX(orden) + 1 FROM categorias), 0))"));
+            categoryQuery.addBindValue(category);
+            if (!categoryQuery.exec()) {
+                db.rollback();
+                setError(categoryQuery.lastError().text());
+                return 0;
+            }
+        }
+        huboCambios = true;
     }
-    if(!db.commit()) { db.rollback(); setError(QStringLiteral("No se pudo confirmar la sincronización.")); return 0; }
-    if(agregadas) { cargarCategorias(); reloadEventos(); }
+
+    if (!db.commit()) {
+        db.rollback();
+        setError(QStringLiteral("No se pudo confirmar la sincronización."));
+        return 0;
+    }
+    setError(QString());
+    if (huboCambios) {
+        cargarCategorias();
+        reloadEventos();
+    }
     return agregadas;
 }
 
-QJsonArray Database::exportarNotasSync(const QStringList &uidsConocidos) {
+QJsonArray Database::exportarNotasSync() {
     QJsonArray result;
-    if(!m_databaseManager.isOpen() && !initDatabase()) return result;
-    QSqlDatabase db=m_databaseManager.database();
-    QSqlQuery create(db); create.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS sync_ids (uid TEXT PRIMARY KEY, event_id INTEGER NOT NULL UNIQUE)"));
-    const QList<Event> events=m_eventRepository.fetchAll();
-    for(const Event &e:events) {
+    if (!m_databaseManager.isOpen() && !initDatabase()) return result;
+    QSqlDatabase db = m_databaseManager.database();
+    QString error;
+    if (!ensureSyncTables(db, &error)) { setError(error); return result; }
+    const QList<Event> events = m_eventRepository.fetchAll();
+    for (const Event &e : events) {
         QString uid;
-        QSqlQuery find(db); find.prepare(QStringLiteral("SELECT uid FROM sync_ids WHERE event_id=?")); find.addBindValue(e.id());
-        if(find.exec() && find.next()) uid=find.value(0).toString();
-        if(uid.isEmpty()) {
-            uid=QUuid::createUuid().toString(QUuid::WithoutBraces);
-            QSqlQuery add(db); add.prepare(QStringLiteral("INSERT OR IGNORE INTO sync_ids(uid,event_id) VALUES(?,?)")); add.addBindValue(uid); add.addBindValue(e.id());
-            if(!add.exec()) continue;
+        QSqlQuery find(db);
+        find.prepare(QStringLiteral("SELECT uid FROM sync_ids WHERE event_id = ?"));
+        find.addBindValue(e.id());
+        if (!find.exec()) { setError(find.lastError().text()); return {}; }
+        if (find.next()) uid = find.value(0).toString();
+        if (uid.isEmpty()) {
+            uid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            QSqlQuery add(db);
+            add.prepare(QStringLiteral("INSERT INTO sync_ids(uid, event_id) VALUES(?, ?)"));
+            add.addBindValue(uid);
+            add.addBindValue(e.id());
+            if (!add.exec()) { setError(add.lastError().text()); return {}; }
         }
-        if(uidsConocidos.contains(uid)) continue;
         QJsonObject o;
-        o.insert(QStringLiteral("uid"),uid); o.insert(QStringLiteral("title"),e.title());
-        o.insert(QStringLiteral("category"),e.category()); o.insert(QStringLiteral("notes"),e.notes());
+        o.insert(QStringLiteral("uid"), uid);
+        o.insert(QStringLiteral("title"), e.title());
+        o.insert(QStringLiteral("category"), e.category());
+        o.insert(QStringLiteral("notes"), e.notes());
         QJsonArray images;
-        const QVariantList storedImages=m_imageRepository.fetchForEvent(e.id());
-        for(const QVariant &iv:storedImages) {
-            const QVariantMap im=iv.toMap(); QFile file(im.value(QStringLiteral("ruta")).toString());
-            if(file.open(QIODevice::ReadOnly)) {
-                const QByteArray bytes=file.read(8*1024*1024+1);
-                if(bytes.size()<=8*1024*1024) {
-                    const QString ext=QFileInfo(file.fileName()).suffix().toLower();
-                    const QString mime=ext==QStringLiteral("jpg")||ext==QStringLiteral("jpeg")?QStringLiteral("image/jpeg"):QStringLiteral("image/png");
-                    images.append(QStringLiteral("data:")+mime+QStringLiteral(";base64,")+QString::fromLatin1(bytes.toBase64()));
+        const QVariantList storedImages = m_imageRepository.fetchForEvent(e.id());
+        for (const QVariant &iv : storedImages) {
+            const QVariantMap im = iv.toMap();
+            QFile file(im.value(QStringLiteral("ruta")).toString());
+            if (file.open(QIODevice::ReadOnly)) {
+                const QByteArray bytes = file.read(8 * 1024 * 1024 + 1);
+                if (bytes.size() <= 8 * 1024 * 1024) {
+                    const QString ext = QFileInfo(file.fileName()).suffix().toLower();
+                    const QString mime = ext == QStringLiteral("jpg") || ext == QStringLiteral("jpeg")
+                        ? QStringLiteral("image/jpeg") : QStringLiteral("image/png");
+                    images.append(QStringLiteral("data:") + mime + QStringLiteral(";base64,")
+                                  + QString::fromLatin1(bytes.toBase64()));
                 }
             }
         }
-        o.insert(QStringLiteral("images"),images); o.insert(QStringLiteral("pinned"),e.pinned());
-        o.insert(QStringLiteral("deleted"),false); o.insert(QStringLiteral("creationDate"),e.creationDate());
-        o.insert(QStringLiteral("date"),e.date()); o.insert(QStringLiteral("time"),e.time());
+        o.insert(QStringLiteral("images"), images);
+        o.insert(QStringLiteral("pinned"), e.pinned());
+        o.insert(QStringLiteral("deleted"), false);
+        o.insert(QStringLiteral("creationDate"), e.creationDate());
+        o.insert(QStringLiteral("date"), e.date());
+        o.insert(QStringLiteral("time"), e.time());
         result.append(o);
     }
+
+    setError(QString());
     return result;
 }
 

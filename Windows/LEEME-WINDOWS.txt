@@ -20,6 +20,8 @@ Interfaz y datos
 
 Sincronización
 --------------
-La conexión LAN solicita la IP que muestra el escritorio y no usa PIN. El servidor temporal escucha en TCP/43821 mientras el usuario mantiene abierta la sincronización. La implementación de datos de este proyecto continúa siendo aditiva para notas nuevas; todavía no sincroniza todas las modificaciones, recordatorios, archivos y stickers entre plataformas.
+La conexión LAN solicita la IP que muestra el escritorio y no usa PIN. El servidor temporal escucha en TCP/43821 mientras el usuario mantiene abierta la sincronización. Las notas se emparejan por UID: una nota entrante existente actualiza su título, fechas, texto, categoría y estado fijado; una UID nueva agrega una nota. Las marcas de borrado entrantes se ignoran y el servidor devuelve las notas completas para que el cliente web las combine por UID sin borrar las que ya tenga. Las imágenes de una nota se importan al crearla, pero no se reemplazan en una actualización. Recordatorios y stickers no se sincronizan.
+
+El código de la aplicación web no está incluido en este repositorio. Para completar la sincronización de extremo a extremo, el cliente web debe actualizar por UID las notas que ya existen y agregar las nuevas, sin eliminar notas que no aparezcan en la respuesta.
 
 La construcción de Windows debe ejecutarse en GitHub Actions sobre Windows/MSVC. Este entorno Linux no puede producir ni ejecutar el instalador Windows.

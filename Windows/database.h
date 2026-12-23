@@ -63,7 +63,7 @@ public:
     Q_INVOKABLE bool iniciarSincronizacion();
     Q_INVOKABLE void detenerSincronizacion();
     int importarNotasSync(const QJsonArray &notas);
-    QJsonArray exportarNotasSync(const QStringList &uidsConocidos);
+    QJsonArray exportarNotasSync();
     void importarCategoriasSync(const QJsonArray &categorias);
     QJsonArray exportarCategoriasSync() const;
 
