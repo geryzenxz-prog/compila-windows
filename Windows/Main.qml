@@ -211,10 +211,17 @@ ApplicationWindow {
 
     property bool accesoPendiente: typeof securityController !== "undefined"
         && securityController.securityMode !== "none"
+    property bool inicioPreparado: false
     property string errorAcceso: ""
     property string claveNueva: ""
     property string claveConfirmar: ""
     property string claveInicio: ""
+
+    function mostrarAgenda() {
+        root.visible = true
+        root.raise()
+        root.requestActivate()
+    }
 
     function desbloquear() {
         errorAcceso = ""
@@ -247,21 +254,42 @@ ApplicationWindow {
         claveConfirmar = ""
     }
 
-    Rectangle {
-        id: capaAcceso
-        anchors.fill: parent
-        z: 100000
+    Connections {
+        target: typeof securityController !== "undefined" ? securityController : null
+        function onSecurityModeChanged() {
+            if (root.inicioPreparado && securityController.securityMode === "none")
+                root.mostrarAgenda()
+        }
+    }
+
+    Window {
+        id: ventanaAcceso
+        width: 410
+        height: columnaAcceso.implicitHeight + 52
+        modality: Qt.ApplicationModal
+        flags: Qt.Dialog | Qt.FramelessWindowHint
+        transientParent: null
+        title: "Mi Agenda Digital"
         visible: root.accesoPendiente
         color: root.tema.fondoVentana
-        border.width: root.tema.grosorMarco
-        border.color: root.tema.marco
+        minimumWidth: width
+        maximumWidth: width
+        x: root.x + Math.round((root.width - width) / 2)
+        y: root.y + Math.round((root.height - height) / 2)
 
-        MouseArea { anchors.fill: parent }
+        onVisibleChanged: {
+            if (visible && typeof securityController !== "undefined") {
+                if (securityController.securityMode === "setup"
+                        || securityController.securityMode === "enable")
+                    Qt.callLater(function() { campoClaveNueva.forceActiveFocus() })
+                else if (securityController.securityMode === "login"
+                         || securityController.securityMode === "disable")
+                    Qt.callLater(function() { campoClaveInicio.forceActiveFocus() })
+            }
+        }
 
         Rectangle {
-            anchors.centerIn: parent
-            width: Math.min(parent.width - 48, 410)
-            height: columnaAcceso.implicitHeight + 52
+            anchors.fill: parent
             radius: 16
             color: root.tema.dialogoFondo
             border.width: 1
@@ -269,9 +297,7 @@ ApplicationWindow {
 
             ColumnLayout {
                 id: columnaAcceso
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
+                anchors.fill: parent
                 anchors.margins: 26
                 spacing: 12
 
@@ -298,6 +324,7 @@ ApplicationWindow {
                 }
 
                 TextField {
+                    id: campoClaveNueva
                     Layout.fillWidth: true
                     visible: typeof securityController !== "undefined"
                         && (securityController.securityMode === "setup"
@@ -318,6 +345,7 @@ ApplicationWindow {
                     onTextChanged: root.claveConfirmar = text
                 }
                 TextField {
+                    id: campoClaveInicio
                     Layout.fillWidth: true
                     visible: typeof securityController !== "undefined"
                         && (securityController.securityMode === "login"
@@ -1550,11 +1578,13 @@ ApplicationWindow {
         // main.cpp ya abrió la base de datos: aquí solo se carga la primera página
         root.aplicarFiltros()
         root.posicionarVentana()
-        // Mostrar solo cuando la primera página y el tema ya están preparados evita
-        // enseñar el frame transparente/negro del sistema durante el arranque.
+        root.inicioPreparado = true
         var accesoObligatorio = root.accesoPendiente
-        if (!(typeof iniciarMinimizado !== "undefined" && iniciarMinimizado) || accesoObligatorio)
-            Qt.callLater(function() { root.visible = true })
+        if (accesoObligatorio) {
+            Qt.callLater(function() { ventanaAcceso.show() })
+        } else if (!(typeof iniciarMinimizado !== "undefined" && iniciarMinimizado)) {
+            Qt.callLater(root.mostrarAgenda)
+        }
     }
 
     // Abre el menú contextual exactamente bajo el puntero, usando coordenadas
