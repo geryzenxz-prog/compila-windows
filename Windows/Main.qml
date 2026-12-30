@@ -293,9 +293,8 @@ ApplicationWindow {
         anchors.fill: parent
         z: 100000
         visible: root.accesoPendiente
-        color: root.tema.fondoVentana
-        border.width: root.tema.grosorMarco
-        border.color: root.tema.marco
+        color: "transparent"
+        border.width: 0
 
         MouseArea { anchors.fill: parent }
 
@@ -3159,6 +3158,7 @@ ApplicationWindow {
     Rectangle {
         id: panelPrincipal
         anchors.fill: parent
+        visible: !root.accesoPendiente
         radius: root.tema.corcho ? 8 : 14
         color: root.estiloGlassLimpiado ? Qt.rgba(0.06, 0.22, 0.42, 0.35) : root.tema.panel
         border.color: root.tema.corcho ? root.tema.marco : (root.estiloGlassLimpiado ? Qt.rgba(1, 1, 1, 0.32) : root.tema.panelBorde)
