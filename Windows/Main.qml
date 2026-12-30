@@ -217,7 +217,30 @@ ApplicationWindow {
     property string claveConfirmar: ""
     property string claveInicio: ""
 
+    function mostrarPantallaAcceso() {
+        var altoDisponible = Screen.desktopAvailableHeight || 768
+        root.minimumWidth = 410
+        root.maximumWidth = 410
+        root.minimumHeight = 250
+        root.maximumHeight = Math.max(250, Math.min(470, altoDisponible - 40))
+        root.width = 410
+        root.height = Math.min(columnaAcceso.implicitHeight + 52, root.maximumHeight)
+        root.x = Math.max(0, Math.round(((Screen.desktopAvailableWidth || 1366) - root.width) / 2))
+        root.y = Math.max(0, Math.round((altoDisponible - root.height) / 2))
+        root.visible = true
+        root.raise()
+        root.requestActivate()
+        Qt.callLater(function() {
+            if (securityController.securityMode === "setup"
+                    || securityController.securityMode === "enable")
+                campoClaveNueva.forceActiveFocus()
+            else
+                campoClaveInicio.forceActiveFocus()
+        })
+    }
+
     function mostrarAgenda() {
+        root.aplicarGeometriaModo()
         root.visible = true
         root.raise()
         root.requestActivate()
@@ -257,39 +280,29 @@ ApplicationWindow {
     Connections {
         target: typeof securityController !== "undefined" ? securityController : null
         function onSecurityModeChanged() {
-            if (root.inicioPreparado && securityController.securityMode === "none")
+            if (!root.inicioPreparado) return
+            if (securityController.securityMode === "none")
                 root.mostrarAgenda()
+            else
+                root.mostrarPantallaAcceso()
         }
     }
 
-    Window {
-        id: ventanaAcceso
-        width: 410
-        height: columnaAcceso.implicitHeight + 52
-        modality: Qt.ApplicationModal
-        flags: Qt.Dialog | Qt.FramelessWindowHint
-        transientParent: null
-        title: "Mi Agenda Digital"
+    Rectangle {
+        id: capaAcceso
+        anchors.fill: parent
+        z: 100000
         visible: root.accesoPendiente
         color: root.tema.fondoVentana
-        minimumWidth: width
-        maximumWidth: width
-        x: root.x + Math.round((root.width - width) / 2)
-        y: root.y + Math.round((root.height - height) / 2)
+        border.width: root.tema.grosorMarco
+        border.color: root.tema.marco
 
-        onVisibleChanged: {
-            if (visible && typeof securityController !== "undefined") {
-                if (securityController.securityMode === "setup"
-                        || securityController.securityMode === "enable")
-                    Qt.callLater(function() { campoClaveNueva.forceActiveFocus() })
-                else if (securityController.securityMode === "login"
-                         || securityController.securityMode === "disable")
-                    Qt.callLater(function() { campoClaveInicio.forceActiveFocus() })
-            }
-        }
+        MouseArea { anchors.fill: parent }
 
         Rectangle {
-            anchors.fill: parent
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 28, 410)
+            height: columnaAcceso.implicitHeight + 44
             radius: 16
             color: root.tema.dialogoFondo
             border.width: 1
@@ -297,8 +310,10 @@ ApplicationWindow {
 
             ColumnLayout {
                 id: columnaAcceso
-                anchors.fill: parent
-                anchors.margins: 26
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 22
                 spacing: 12
 
                 Text {
@@ -414,6 +429,8 @@ ApplicationWindow {
         var targetW = root.modoCompacto ? 350 : 1000
         root.minimumWidth = targetW
         root.maximumWidth = targetW
+        root.minimumHeight = 680
+        root.maximumHeight = 680
         root.width = targetW
         root.height = 680
 
@@ -1581,7 +1598,7 @@ ApplicationWindow {
         root.inicioPreparado = true
         var accesoObligatorio = root.accesoPendiente
         if (accesoObligatorio) {
-            Qt.callLater(function() { ventanaAcceso.show() })
+            Qt.callLater(root.mostrarPantallaAcceso)
         } else if (!(typeof iniciarMinimizado !== "undefined" && iniciarMinimizado)) {
             Qt.callLater(root.mostrarAgenda)
         }
